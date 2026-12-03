@@ -1,129 +1,146 @@
 #include "../headers/Connection.hpp"
 #include "../headers/Response.hpp"
+
 #include <sys/socket.h>
 
 Connection::Connection(int fd, const std::vector<ServerConfig> &configs, const std::string &remote)
-    : _fd(fd), _sent(0), _responseReady(false), _config(configs[0]), _configs(configs), _cgi(NULL),
-      _activity(std::time(NULL)), _created(_activity), _remote(remote)
+	: _fd(fd), _configs(configs), _remote(remote), _responseReady(false), _receivedData(false),
+	  _lastActivity(std::time(NULL)), _cgi(NULL)
 {
-    _request._limit = _config._clientMaxBodySize;
 }
+
 Connection::~Connection()
 {
-    delete _cgi;
+	delete _cgi;
 }
+
 bool Connection::hasDataToSend() const
 {
-    return _responseReady;
+	return _responseReady;
 }
-bool Connection::wantsRead() const
+
+bool Connection::isWaitingForCgi() const
 {
-    return !_responseReady && !_cgi;
+	return _cgi != NULL;
 }
+
 bool Connection::receive()
 {
-    char buffer[8192];
-    ssize_t bytes = recv(_fd, buffer, sizeof(buffer), 0);
-    if (bytes <= 0)
-        return false;
-    _activity = std::time(NULL);
-    _incoming.append(buffer, bytes);
-    // Select the virtual host as soon as headers are available, before body limits apply.
-    HttpRequest::State state = _request.parse(_incoming);
-    if (_incoming.find("\r\n\r\n") != std::string::npos && _request._headers.count("host"))
-    {
-        std::string host = _request._headers["host"];
-        host = host.substr(0, host.find(':'));
-        for (size_t i = 0; i < _configs.size(); ++i)
-            for (size_t j = 0; j < _configs[i]._serverNames.size(); ++j)
-                if (_configs[i]._serverNames[j] == host)
-                    _config = _configs[i];
-        _request._limit = _config._clientMaxBodySize;
-        state = _request.parse(_incoming);
-    }
-    if (state == HttpRequest::COMPLETE)
-        prepareResponse();
-    else if (state == HttpRequest::BAD_REQUEST)
-        prepareError(_request._error);
-    if (_incoming.size() > _request._limit && _incoming.size() - _request._limit > 65536 &&
-        !_responseReady && !_cgi)
-        prepareError(413);
-    return true;
+	char	buffer[RECV_SIZE];
+	ssize_t	bytes = recv(_fd, buffer, sizeof(buffer), 0);
+
+	if (bytes <= 0)
+		return false;
+	_lastActivity = std::time(NULL);
+	_receivedData = true;
+	if (_responseReady || _cgi != NULL)
+		return true;
+	_incoming.append(buffer, bytes);
+
+	HttpRequest::State	state = _request.parse(_incoming, _configs);
+	if (state == HttpRequest::COMPLETE)
+		prepareResponse();
+	else if (state == HttpRequest::FAILED)
+		prepareError(_request._status);
+	return true;
 }
+
 bool Connection::sendData()
 {
-    ssize_t bytes = send(_fd, _outgoing.data() + _sent, _outgoing.size() - _sent, 0);
-    if (bytes <= 0)
-        return false;
-    _activity = std::time(NULL);
-    _sent += bytes;
-    return _sent < _outgoing.size();
+	ssize_t	bytes = send(_fd, _outgoing.c_str(), _outgoing.size(), 0);
+
+	if (bytes <= 0)
+		return false;
+	_lastActivity = std::time(NULL);
+	_outgoing.erase(0, bytes);
+	return !_outgoing.empty();
 }
-void Connection::prepareError(int code)
+
+void Connection::checkCgi()
 {
-    _outgoing = Response::error(code, _config);
-    _responseReady = true;
-    _incoming.clear();
+	if (_cgi == NULL)
+		return;
+
+	std::string	response;
+	try
+	{
+		if (_cgi->finish(response))
+		{
+			stopCgi();
+			setResponse(response);
+		}
+	}
+	catch (int code)
+	{
+		stopCgi();
+		prepareError(code);
+	}
 }
+
+bool Connection::isIdle(std::time_t now) const
+{
+	if (_cgi != NULL)
+		return false;
+	return std::difftime(now, _lastActivity) >= IDLE_TIMEOUT;
+}
+
+bool Connection::handleTimeout()
+{
+	if (_responseReady || !_receivedData)
+		return false;
+	prepareError(408);
+	return true;
+}
+
 void Connection::prepareResponse()
 {
-    try
-    {
-        std::string script, interpreter;
-        if (Response::cgiTarget(_request, _config, script, interpreter))
-        {
-            _cgi = new Cgi;
-            _cgi->start(_request, _config, script, interpreter, _remote);
-        }
-        else
-        {
-            _outgoing = Response::build(_request, _config);
-            _responseReady = true;
-        }
-    }
-    catch (int code)
-    {
-        delete _cgi;
-        _cgi = NULL;
-        // Build produces route-specific Allow headers for rejected methods.
-        if (code == 405)
-        {
-            _outgoing = Response::build(_request, _config);
-            _responseReady = true;
-        }
-        else
-            prepareError(code);
-    }
-    _incoming.clear();
+	const ServerConfig	&config = _request.matchServer(_configs);
+	std::string			script;
+	std::string			interpreter;
+
+	try
+	{
+		if (Response::cgiTarget(_request, config, script, interpreter))
+			startCgi(config, script, interpreter);
+		else
+			setResponse(Response::build(_request, config));
+	}
+	catch (int code)
+	{
+		handleResponseError(code, config);
+	}
 }
-bool Connection::tick()
+
+void Connection::startCgi(const ServerConfig &config, const std::string &script,
+	const std::string &interpreter)
 {
-    if (_cgi)
-    {
-        try
-        {
-            if (_cgi->finish(_outgoing))
-            {
-                delete _cgi;
-                _cgi = NULL;
-                _responseReady = true;
-                _activity = std::time(NULL);
-            }
-        }
-        catch (int code)
-        {
-            delete _cgi;
-            _cgi = NULL;
-            prepareError(code);
-        }
-    }
-    if (std::time(NULL) - _activity >= 10 ||
-        (!_responseReady && !_cgi && std::time(NULL) - _created >= 30))
-    {
-        if (_responseReady)
-            return false;
-        prepareError(408);
-        _activity = std::time(NULL);
-    }
-    return true;
+	_cgi = new Cgi;
+	_cgi->start(_request, config, script, interpreter, _remote);
+}
+
+void Connection::stopCgi()
+{
+	delete _cgi;
+	_cgi = NULL;
+}
+
+void Connection::handleResponseError(int code, const ServerConfig &config)
+{
+	stopCgi();
+	if (code == 405)
+		setResponse(Response::build(_request, config));
+	else
+		prepareError(code);
+}
+
+void Connection::prepareError(int code)
+{
+	setResponse(Response::error(code, _request.matchServer(_configs)));
+}
+
+void Connection::setResponse(const std::string &response)
+{
+	_outgoing = response;
+	_responseReady = true;
+	_lastActivity = std::time(NULL);
 }

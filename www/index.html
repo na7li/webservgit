@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Webserv</title>
+</head>
+<body>
+<h1>Webserv</h1>
+<p>A small HTTP server written in C++98.</p>
+<hr>
+
+<h2>Static pages</h2>
+<ul>
+<li><a href="/about.html">About page</a></li>
+<li><a href="/files/">Directory listing (autoindex)</a></li>
+<li><a href="/old">Redirection (301 to this page)</a></li>
+<li><a href="/missing.html">Missing page (404)</a></li>
+<li><a href="http://127.0.0.1:8081/">Second website on port 8081</a></li>
+</ul>
+
+<h2>Upload a file</h2>
+<form action="/uploads" method="post" enctype="multipart/form-data">
+<input type="file" name="file">
+<input type="submit" value="Upload">
+</form>
+<p><a href="/uploads/">See the uploaded files</a></p>
+<p>Delete a file: <code>curl -X DELETE http://127.0.0.1:8080/uploads/NAME</code></p>
+
+<h2>CGI</h2>
+<form action="/cgi-bin/hello.py" method="get">
+Name: <input type="text" name="name">
+<input type="submit" value="Send with GET">
+</form>
+<br>
+<form action="/cgi-bin/hello.py" method="post">
+Message: <input type="text" name="message">
+<input type="submit" value="Send with POST">
+</form>
+<p><a href="/cgi-bin/loop.py">A script that never ends (504 after 5 seconds)</a></p>
+
+<hr>
+<address>webserv · 42</address>
+</body>
+</html>

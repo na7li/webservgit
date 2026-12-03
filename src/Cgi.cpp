@@ -15,6 +15,7 @@
 // Killed CGI processes are reaped on later event-loop iterations, never waited
 // for synchronously while other clients may need service.
 static pid_t retired[1024] = {0};
+static const off_t maxOutput = static_cast<off_t>(512) * 1024 * 1024;
 void Cgi::reap()
 {
     for (size_t i = 0; i < 1024; ++i)
@@ -33,6 +34,23 @@ static void terminateChild(pid_t pid)
                 break;
             }
     }
+}
+static std::string pathFromDirectory(const std::string &path, const std::string &directory)
+{
+    if (path.empty() || path[0] == '/' || directory.empty() || directory[0] == '/')
+        return path;
+    std::string back;
+    std::istringstream parts(directory);
+    std::string part;
+    while (std::getline(parts, part, '/'))
+        if (!part.empty() && part != ".")
+            back += "../";
+    return back + path;
+}
+static void closeInheritedFds()
+{
+    for (int fd = 3; fd < 1024; ++fd)
+        close(fd);
 }
 Cgi::Cgi() : _pid(-1), _started(0) {}
 Cgi::~Cgi()
@@ -56,16 +74,7 @@ static int temporary(std::string &path)
         path = name.str();
         int fd = open(path.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
         if (fd >= 0)
-        {
-            if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0)
-            {
-                close(fd);
-                std::remove(path.c_str());
-                path.clear();
-                throw 500;
-            }
             return fd;
-        }
     }
     path.clear();
     throw 500;
@@ -89,8 +98,6 @@ void Cgi::start(const HttpRequest &r, const ServerConfig &c, const std::string &
         input = open(_input.c_str(), O_RDONLY);
         if (input < 0)
             throw 500;
-        if (fcntl(input, F_SETFD, FD_CLOEXEC) < 0)
-            throw 500;
         std::vector<std::string> env;
         std::ostringstream length, port;
         length << r._body.size();
@@ -106,7 +113,8 @@ void Cgi::start(const HttpRequest &r, const ServerConfig &c, const std::string &
         scriptEnd = scriptEnd == std::string::npos ? r._path.size() : scriptEnd + filename.size();
         env.push_back("SCRIPT_NAME=" + r._path.substr(0, scriptEnd));
         env.push_back("SCRIPT_FILENAME=" + script.substr(script.rfind('/') + 1));
-        env.push_back("PATH_INFO=" + r._path.substr(scriptEnd));
+        std::string pathInfo = r._path.substr(scriptEnd);
+        env.push_back("PATH_INFO=" + (pathInfo.empty() ? r._path : pathInfo));
         env.push_back("REQUEST_URI=" + r._path + (r._query.empty() ? "" : "?" + r._query));
         env.push_back("SERVER_PORT=" + port.str());
         env.push_back("SERVER_NAME=" +
@@ -134,7 +142,8 @@ void Cgi::start(const HttpRequest &r, const ServerConfig &c, const std::string &
         values.push_back(NULL);
         size_t slash = script.rfind('/');
         std::string directory = script.substr(0, slash), name = script.substr(slash + 1);
-        char *args[3] = {const_cast<char *>(interpreter.c_str()), const_cast<char *>(name.c_str()),
+        std::string program = pathFromDirectory(interpreter, directory);
+        char *args[3] = {const_cast<char *>(program.c_str()), const_cast<char *>(name.c_str()),
                          NULL};
         _started = std::time(NULL);
         _pid = fork();
@@ -144,9 +153,8 @@ void Cgi::start(const HttpRequest &r, const ServerConfig &c, const std::string &
         {
             if (dup2(input, 0) < 0 || dup2(output, 1) < 0 || chdir(directory.c_str()) < 0)
                 std::exit(126);
-            close(input);
-            close(output);
-            execve(interpreter.c_str(), args, &values[0]);
+            closeInheritedFds();
+            execve(program.c_str(), args, &values[0]);
             std::exit(127);
         }
         close(input);
@@ -169,7 +177,7 @@ bool Cgi::finish(std::string &response)
     if (result == 0)
     {
         if (std::time(NULL) - _started >= 5 ||
-            (stat(_output.c_str(), &st) == 0 && st.st_size > 16 * 1024 * 1024))
+            (stat(_output.c_str(), &st) == 0 && st.st_size > maxOutput))
         {
             terminateChild(_pid);
             _pid = -1;
@@ -182,7 +190,7 @@ bool Cgi::finish(std::string &response)
     _pid = -1;
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
         throw 502;
-    if (stat(_output.c_str(), &st) != 0 || st.st_size > 16 * 1024 * 1024)
+    if (stat(_output.c_str(), &st) != 0 || st.st_size > maxOutput)
         throw 502;
     std::ifstream in(_output.c_str(), std::ios::binary);
     std::ostringstream out;

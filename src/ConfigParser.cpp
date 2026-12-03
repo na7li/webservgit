@@ -30,7 +30,7 @@ std::vector<ServerConfig> ConfigParser::parse(const std::string &path)
 	return servers;
 }
 
-// --- reading & tokenizing ----------------------------
+// --- reading & tokenizing ---------------------------------------------------
 
 std::string ConfigParser::readFile(const std::string &path) const
 {
@@ -112,7 +112,7 @@ void ConfigParser::expect(const std::string &token)
 	_index++;
 }
 
-// --- server block --------------------------------------
+// --- server block -----------------------------------------------------------
 
 ServerConfig ConfigParser::parseServer()
 {
@@ -134,7 +134,10 @@ void ConfigParser::parseServerDirective(ServerConfig &server, std::set<std::stri
 
 	if (key == "location")
 	{
-		server._locations.push_back(parseLocation());
+		Location	location = parseLocation();
+		if (hasLocation(server, location._path))
+			throw std::runtime_error("config: location '" + location._path + "' is defined twice");
+		server._locations.push_back(location);
 		return;
 	}
 
@@ -162,7 +165,8 @@ void ConfigParser::parseServerDirective(ServerConfig &server, std::set<std::stri
 		throw std::runtime_error("config: unknown server directive '" + key + "'");
 }
 
-// --- location block ----------------
+// --- location block ---------------------------------------------------------
+
 Location ConfigParser::parseLocation()
 {
 	Location				location;
@@ -219,6 +223,12 @@ void ConfigParser::parseLocationDirective(Location &location, std::set<std::stri
 			throw std::runtime_error("config: return code must be 3xx, got '" + args[0] + "'");
 		location._redirectUrl = args[1];
 	}
+	else if (key == "client_max_body_size")
+	{
+		markSeen(seen, key);
+		requireExactArgs(args, 1, key);
+		location._clientMaxBodySize = toSize(args[0]);
+	}
 	else if (key == "upload_store")
 	{
 		markSeen(seen, key);
@@ -236,7 +246,7 @@ void ConfigParser::parseLocationDirective(Location &location, std::set<std::stri
 		throw std::runtime_error("config: unknown location directive '" + key + "'");
 }
 
-// --- argument helpers -------------------
+// --- argument helpers -------------------------------------------------------
 
 std::vector<std::string> ConfigParser::collectArgs()
 {
@@ -272,10 +282,15 @@ void ConfigParser::parseErrorPage(ServerConfig &server, const std::vector<std::s
 
 	std::string page = args.back();
 	for (size_t i = 0; i + 1 < args.size(); ++i)
-		server._errorPages[toInt(args[i])] = page;
+	{
+		int	code = toInt(args[i]);
+		if (code < 300 || code > 599)
+			throw std::runtime_error("config: error_page code must be 300-599, got '" + args[i] + "'");
+		server._errorPages[code] = page;
+	}
 }
 
-// --- validation & conversion -----------------
+// --- validation & conversion ------------------------------------------------
 
 void ConfigParser::requireArgs(const std::vector<std::string> &args, size_t n, const std::string &directive) const
 {
@@ -300,13 +315,32 @@ void ConfigParser::validateServers(const std::vector<ServerConfig> &servers) con
 {
 	for (size_t i = 0; i < servers.size(); ++i)
 		for (size_t j = i + 1; j < servers.size(); ++j)
+		{
 			if (sameEndpoint(servers[i], servers[j]) && shareName(servers[i], servers[j]))
 				throw std::runtime_error("config: two server blocks share the same listen and server_name");
+			if (wildcardOverlap(servers[i], servers[j]))
+				throw std::runtime_error("config: listen 0.0.0.0 on a port already used by another host");
+		}
 }
 
 bool ConfigParser::sameEndpoint(const ServerConfig &a, const ServerConfig &b) const
 {
 	return a._host == b._host && a._port == b._port;
+}
+
+bool ConfigParser::wildcardOverlap(const ServerConfig &a, const ServerConfig &b) const
+{
+	if (a._port != b._port || a._host == b._host)
+		return false;
+	return a._host == "0.0.0.0" || b._host == "0.0.0.0";
+}
+
+bool ConfigParser::hasLocation(const ServerConfig &server, const std::string &path) const
+{
+	for (size_t i = 0; i < server._locations.size(); ++i)
+		if (server._locations[i]._path == path)
+			return true;
+	return false;
 }
 
 bool ConfigParser::shareName(const ServerConfig &a, const ServerConfig &b) const
@@ -336,8 +370,8 @@ int ConfigParser::toPort(const std::string &value) const
 {
 	int port = toInt(value);
 
-	if (port < 0 || port > 65535)
-		throw std::runtime_error("config: port out of range 0-65535: '" + value + "'");
+	if (port < 1 || port > 65535)
+		throw std::runtime_error("config: port out of range 1-65535: '" + value + "'");
 	return port;
 }
 

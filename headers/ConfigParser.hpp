@@ -7,6 +7,7 @@
 
 # include "ServerConfig.hpp"
 
+// Reads an NGINX-style config file and turns it into a list of ServerConfig.
 class ConfigParser
 {
 	private:
@@ -41,6 +42,8 @@ class ConfigParser
 		void	validateServers(const std::vector<ServerConfig> &servers) const;
 		bool	sameEndpoint(const ServerConfig &a, const ServerConfig &b) const;
 		bool	shareName(const ServerConfig &a, const ServerConfig &b) const;
+		bool	wildcardOverlap(const ServerConfig &a, const ServerConfig &b) const;
+		bool	hasLocation(const ServerConfig &server, const std::string &path) const;
 
 		int		toInt(const std::string &value) const;
 		int		toPort(const std::string &value) const;

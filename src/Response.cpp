@@ -174,29 +174,12 @@ static std::string encode(const std::string &s)
     }
     return out;
 }
-static int hex(char c)
-{
-    if (c >= '0' && c <= '9')
-        return c - '0';
-    if (c >= 'a' && c <= 'f')
-        return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F')
-        return c - 'A' + 10;
-    return -1;
-}
-static std::string decode(const std::string &path)
+static std::string checkPath(const std::string &path)
 {
     std::string out;
     for (size_t i = 0; i < path.size(); ++i)
     {
         unsigned char c = path[i];
-        if (c == '%')
-        {
-            if (i + 2 >= path.size() || hex(path[i + 1]) < 0 || hex(path[i + 2]) < 0)
-                throw 400;
-            c = hex(path[i + 1]) * 16 + hex(path[i + 2]);
-            i += 2;
-        }
         if (c < 32 || c == 127 || c == '\\')
             throw 400;
         out += c;
@@ -210,7 +193,7 @@ static std::string decode(const std::string &path)
 }
 static const Location &route(const HttpRequest &r, const ServerConfig &c, std::string &path)
 {
-    path = decode(r._path);
+    path = checkPath(r._path);
     const Location *best = NULL;
     for (size_t i = 0; i < c._locations.size(); ++i)
     {
@@ -223,13 +206,14 @@ static const Location &route(const HttpRequest &r, const ServerConfig &c, std::s
     }
     if (!best)
         throw 404;
-    if (r._method != "GET" && r._method != "POST" && r._method != "DELETE")
-        throw 501;
     if (!best->_allowedMethods.empty() &&
         std::find(best->_allowedMethods.begin(), best->_allowedMethods.end(), r._method) ==
             best->_allowedMethods.end())
         throw 405;
-    if (r._body.size() > c._clientMaxBodySize)
+    if (r._method != "GET" && r._method != "POST" && r._method != "DELETE")
+        throw 501;
+    size_t limit = best->_clientMaxBodySize ? best->_clientMaxBodySize : c._clientMaxBodySize;
+    if (r._body.size() > limit)
         throw 413;
     return *best;
 }
@@ -300,6 +284,16 @@ std::string Response::error(int code, const ServerConfig &c)
                     "</h1></html>\n",
                 "Content-Type: text/html; charset=utf-8\r\n");
 }
+static void checkScript(const std::string &script, const struct stat &s)
+{
+    if (!S_ISREG(s.st_mode) || access(script.c_str(), R_OK) != 0)
+        throw 403;
+    safeParents(script);
+    int fd = open(script.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+        throw 403;
+    close(fd);
+}
 bool Response::cgiTarget(const HttpRequest &r, const ServerConfig &c, std::string &script,
                          std::string &interpreter)
 {
@@ -321,15 +315,8 @@ bool Response::cgiTarget(const HttpRequest &r, const ServerConfig &c, std::strin
         script.compare(script.size() - l._cgiExtension.size(), l._cgiExtension.size(),
                        l._cgiExtension) != 0)
         return false;
-    if (!exists(script, s))
-        throw 404;
-    if (!S_ISREG(s.st_mode) || access(script.c_str(), R_OK) != 0)
-        throw 403;
-    safeParents(script);
-    int fd = open(script.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    if (fd < 0)
-        throw 403;
-    close(fd);
+    if (exists(script, s))
+        checkScript(script, s);
     interpreter = l._cgiPath;
     return true;
 }
@@ -361,6 +348,23 @@ static std::string listing(const std::string &file, const std::string &url)
     for (size_t i = 0; i < names.size(); ++i)
         body += "<li><a href=\"" + encode(names[i]) + "\">" + escape(names[i]) + "</a></li>";
     return body + "</ul>\n";
+}
+static std::string freeName(const std::string &directory, const std::string &name)
+{
+    struct stat s;
+    if (!exists(join(directory, name), s))
+        return name;
+    size_t dot = name.rfind('.');
+    if (dot == std::string::npos || dot == 0)
+        dot = name.size();
+    for (int i = 1; i < 10000; ++i)
+    {
+        std::ostringstream candidate;
+        candidate << name.substr(0, dot) << "_" << i << name.substr(dot);
+        if (!exists(join(directory, candidate.str()), s))
+            return candidate.str();
+    }
+    throw 409;
 }
 static std::string upload(const HttpRequest &r, const Location &l)
 {
@@ -413,7 +417,7 @@ static std::string upload(const HttpRequest &r, const Location &l)
     }
     else
     {
-        std::string path = decode(r._path);
+        std::string path = checkPath(r._path);
         size_t slash = path.rfind('/');
         name = path.substr(slash + 1);
         if (name.empty() || path == l._path)
@@ -425,6 +429,7 @@ static std::string upload(const HttpRequest &r, const Location &l)
     for (size_t i = 0; i < name.size(); ++i)
         if (static_cast<unsigned char>(name[i]) < 32 || name[i] == 127)
             throw 400;
+    name = freeName(l._uploadPath, name);
     std::string target = join(l._uploadPath, name);
     safeParents(target);
     int fd = open(target.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
@@ -491,7 +496,7 @@ std::string Response::build(const HttpRequest &r, const ServerConfig &c)
             else
             {
                 if (!l._autoindex)
-                    throw 403;
+                    throw l._index.empty() ? 403 : 404;
                 return pack(200, listing(file, path), "Content-Type: text/html; charset=utf-8\r\n");
             }
         }

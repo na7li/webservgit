@@ -4,11 +4,19 @@
 #include <iostream>
 #include <string>
 #include <exception>
+#include <csignal>
 
 int main(int argc, char **argv)
 {
-	std::string	path = (argc > 1) ? argv[1] : "config/default.conf";
+	if (argc > 2)
+	{
+		std::cerr << "Usage: " << argv[0] << " [configuration file]" << std::endl;
+		return (1);
+	}
 
+	std::string	path = (argc == 2) ? argv[1] : "config/default.conf";
+
+	std::signal(SIGPIPE, SIG_IGN);
 	try
 	{
 		ConfigParser				parser;
