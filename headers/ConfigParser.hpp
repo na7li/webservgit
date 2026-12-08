@@ -7,7 +7,6 @@
 
 # include "ServerConfig.hpp"
 
-// Reads an NGINX-style config file and turns it into a list of ServerConfig.
 class ConfigParser
 {
 	private:

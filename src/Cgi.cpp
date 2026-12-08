@@ -12,8 +12,6 @@
 #include <vector>
 #include <cctype>
 
-// Killed CGI processes are reaped on later event-loop iterations, never waited
-// for synchronously while other clients may need service.
 static pid_t retired[1024] = {0};
 static const off_t maxOutput = static_cast<off_t>(512) * 1024 * 1024;
 void Cgi::reap()

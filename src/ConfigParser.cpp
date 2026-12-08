@@ -30,8 +30,6 @@ std::vector<ServerConfig> ConfigParser::parse(const std::string &path)
 	return servers;
 }
 
-// --- reading & tokenizing ---------------------------------------------------
-
 std::string ConfigParser::readFile(const std::string &path) const
 {
 	std::ifstream file(path.c_str());
@@ -84,8 +82,6 @@ void ConfigParser::tokenize(const std::string &content)
 		_tokens.push_back(word);
 }
 
-// --- token cursor -----------------------------------------------------------
-
 bool ConfigParser::atEnd() const
 {
 	return _index >= _tokens.size();
@@ -111,8 +107,6 @@ void ConfigParser::expect(const std::string &token)
 		throw std::runtime_error("config: expected '" + token + "' but got '" + peek() + "'");
 	_index++;
 }
-
-// --- server block -----------------------------------------------------------
 
 ServerConfig ConfigParser::parseServer()
 {
@@ -164,8 +158,6 @@ void ConfigParser::parseServerDirective(ServerConfig &server, std::set<std::stri
 	else
 		throw std::runtime_error("config: unknown server directive '" + key + "'");
 }
-
-// --- location block ---------------------------------------------------------
 
 Location ConfigParser::parseLocation()
 {
@@ -246,8 +238,6 @@ void ConfigParser::parseLocationDirective(Location &location, std::set<std::stri
 		throw std::runtime_error("config: unknown location directive '" + key + "'");
 }
 
-// --- argument helpers -------------------------------------------------------
-
 std::vector<std::string> ConfigParser::collectArgs()
 {
 	std::vector<std::string> args;
@@ -289,8 +279,6 @@ void ConfigParser::parseErrorPage(ServerConfig &server, const std::vector<std::s
 		server._errorPages[code] = page;
 	}
 }
-
-// --- validation & conversion ------------------------------------------------
 
 void ConfigParser::requireArgs(const std::vector<std::string> &args, size_t n, const std::string &directive) const
 {
