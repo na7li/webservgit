@@ -123,8 +123,26 @@ The 42 tester (`tests/tester`, with `tests/cgi_tester` and `tests/YoupiBanane/`)
 Stress test and memory check:
 
 ```
+# 25 clients for 10 seconds, no delay between requests (availability should stay above 99.5%)
 siege -b -c 25 -t 10S http://127.0.0.1:8080/
-valgrind --leak-check=full ./webserv
+
+# 25 clients, 2000 requests each
+siege -b -c 25 -r 2000 http://127.0.0.1:8080/
+
+# 50 clients on the CGI, 400 requests each
+siege -b -c 50 -r 400 http://127.0.0.1:8080/cgi-bin/hello.py
+
+# limited rate: each client waits up to 1 second between requests
+siege -b -c 25 -d 1 -r 1000 http://127.0.0.1:8080/
+
+# memory of the running server in KB: run before and after siege, it should not keep growing
+ps -o rss= -p $(pgrep -x webserv)
+
+# connections held by the server after siege: only LISTEN sockets should remain
+ss -tanp | grep webserv
+
+# run the server under valgrind, send requests, stop it with Ctrl+C, then read the leak summary
+valgrind --leak-check=full --show-leak-kinds=all --track-fds=yes ./webserv
 ```
 
 ## Resources
